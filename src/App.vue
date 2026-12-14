@@ -20,8 +20,10 @@ function loadInitial() {
     if (raw) {
       const parsed = JSON.parse(raw)
       if (Array.isArray(parsed) && parsed.length) {
+        // Limpa cópias antigas de timelines da nuvem que tenham ficado no cache.
+        const clean = parsed.filter(t => !t.cloud && !t.cloudId)
         const theo = seedTimelines().find(t => t.id === 'demo-theo')
-        const merged = theo && !parsed.some(t => t.id === 'demo-theo') ? [...parsed, theo] : parsed
+        const merged = theo && !clean.some(t => t.id === 'demo-theo') ? [...clean, theo] : clean
         try { localStorage.setItem(STORAGE_KEY, JSON.stringify(merged)) } catch { /* noop */ }
         return merged
       }
@@ -43,6 +45,7 @@ const showShare = ref(false)
 const showQuickSelect = ref(false)
 const quickTimelineId = ref('')
 const session = ref(null)
+const previousUserId = ref(null)
 const showAdd = ref(false)
 const highlightId = ref('')
 const toast = ref({ message: '', key: 0 })
@@ -63,7 +66,7 @@ const pinHint = computed(() => (current.value?.id === 'demo-mariana' ? 'Dica da 
 /* Persistência reativa em localStorage */
 watch(timelines, (value) => {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(value))
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(value.filter(t => !t.cloud && !t.cloudId)))
   } catch {
     showToast('Armazenamento cheio: a última imagem pode não persistir ao recarregar.')
   }
@@ -315,10 +318,12 @@ async function copyLink() {
 }
 
 function resetDemo() {
-  timelines.value = seedTimelines()
+  const cloud = timelines.value.filter(t => t.cloud || t.cloudId)
+  timelines.value = [...seedTimelines(), ...cloud]
   unlockedIds.value = []
   highlightId.value = ''
   goDashboard()
+  if (session.value) loadCloudTimelines()
   showToast('Dados de demonstração restaurados.')
 }
 
@@ -340,15 +345,27 @@ async function openFromHash() {
   }
 }
 
+function purgeCloudState() {
+  timelines.value = timelines.value.filter(t => !t.cloud && !t.cloudId)
+  unlockedIds.value = []
+  if (current.value?.cloudId || current.value?.cloud) {
+    currentId.value = ''
+    view.value = 'dashboard'
+  }
+}
+
 async function loadCloudTimelines() {
   if (!isCloudConfigured || !session.value) return
   try {
     const mapped = await fetchUserTimelines(session.value.user.id)
-    if (!mapped.length) return
-    const known = new Set(timelines.value.filter(t => t.cloudId).map(t => t.cloudId))
-    const fresh = mapped.filter(t => !known.has(t.cloudId))
-    if (fresh.length) timelines.value = [...timelines.value, ...fresh]
+    // Substitui o conjunto da nuvem (nunca acumula cópias de sessões anteriores).
+    timelines.value = [...timelines.value.filter(t => !t.cloud && !t.cloudId), ...mapped]
   } catch { /* mantém o modo local */ }
+}
+
+async function logout() {
+  purgeCloudState()
+  try { await supabase?.auth.signOut() } catch { /* sessão já encerrada */ }
 }
 
 function verifyCloudPin(pin) {
@@ -361,8 +378,14 @@ onMounted(async () => {
   openFromHash()
   if (!isCloudConfigured || !supabase) return
   session.value = await getSession()
+  previousUserId.value = session.value?.user?.id || null
   if (session.value) loadCloudTimelines()
   supabase.auth.onAuthStateChange((_event, s) => {
+    const uid = s?.user?.id || null
+    if (uid !== previousUserId.value) {
+      purgeCloudState()
+      previousUserId.value = uid
+    }
     session.value = s
     if (s) loadCloudTimelines()
   })
@@ -407,7 +430,7 @@ onMounted(async () => {
             >
               <span class="flex h-5 w-5 items-center justify-center rounded-full bg-emerald-600 text-[10px] font-bold text-white">{{ (session.user?.email || '?')[0].toUpperCase() }}</span>
               <span class="hidden max-w-[140px] truncate sm:inline">{{ session.user?.email }}</span>
-              <button class="font-bold text-stone-400 transition hover:text-red-500" @click="supabase.auth.signOut()">Sair</button>
+              <button class="font-bold text-stone-400 transition hover:text-red-500" @click="logout">Sair</button>
             </span>
           </template>
         </div>
@@ -418,8 +441,11 @@ onMounted(async () => {
       <Dashboard
         v-if="view === 'dashboard'"
         :timelines="timelines"
+        :session="session"
+        :cloud-configured="isCloudConfigured"
         @open="(t, mode, highlightIdParam) => openTimeline(t, mode, highlightIdParam)"
         @quick-add="openQuickSelect"
+        @login="showAuth = true"
         @create="showCreate = true"
         @reset="resetDemo"
       />
