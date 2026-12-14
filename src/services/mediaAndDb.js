@@ -96,8 +96,57 @@ export async function uploadMediaToStorage(file, timelineId) {
   })
   if (error) throw new Error(`Falha no upload da mídia: ${error.message}`)
 
-  const { data } = supabase.storage.from(MEDIA_BUCKET).getPublicUrl(path)
-  return data.publicUrl
+  // Retorna o CAMINHO (não URL): o banco guarda caminhos e o app gera URL
+  // assinada temporária (1h) ao carregar — nada de URL pública permanente.
+  return path
+}
+
+const MEDIA_URL_EXPIRY = 3600 // 1 hora
+
+/** Extrai o caminho no bucket de um valor salvo (caminho novo ou URL pública antiga). */
+export function storagePathFromValue(v) {
+  if (!v || typeof v !== 'string') return null
+  if (v.startsWith('http')) {
+    const marker = `/storage/v1/object/public/${MEDIA_BUCKET}/`
+    const i = v.indexOf(marker)
+    return i >= 0 ? decodeURIComponent(v.slice(i + marker.length).split('?')[0]) : null
+  }
+  return v
+}
+
+/** Troca caminhos/URLs públicas antigas por URLs assinadas temporárias. */
+export async function resolveMomentsMedia(moments) {
+  if (!supabase || !moments?.length) return moments
+  const paths = new Set()
+  const collect = (v) => { const p = storagePathFromValue(v); if (p) paths.add(p) }
+  moments.forEach(m => {
+    collect(m.image)
+    ;(m.images || []).forEach(collect)
+    collect(m.beforeImage); collect(m.afterImage)
+    if (m.audio?.src) collect(m.audio.src)
+  })
+  if (!paths.size) return moments
+  const { data, error } = await supabase.storage.from(MEDIA_BUCKET).createSignedUrls([...paths], MEDIA_URL_EXPIRY)
+  if (error || !data) return moments
+  const byPath = new Map(data.filter(d => d.signedURL).map(d => [d.path, d.signedURL]))
+  const swap = (v) => { const p = storagePathFromValue(v); return p ? (byPath.get(p) || v) : v }
+  moments.forEach(m => {
+    m.image = swap(m.image)
+    if (m.images) m.images = m.images.map(swap)
+    if (m.beforeImage) m.beforeImage = swap(m.beforeImage)
+    if (m.afterImage) m.afterImage = swap(m.afterImage)
+    if (m.audio?.src) m.audio = { ...m.audio, src: swap(m.audio.src) }
+  })
+  return moments
+}
+
+async function resolveCoverUrl(timeline) {
+  if (!supabase || !timeline?.cover) return timeline
+  const p = storagePathFromValue(timeline.cover)
+  if (!p) return timeline
+  const { data } = await supabase.storage.from(MEDIA_BUCKET).createSignedUrl(p, MEDIA_URL_EXPIRY)
+  if (data?.signedURL) timeline.cover = data.signedURL
+  return timeline
 }
 
 /* --- Mapeamento banco (Supabase) -> modelo local do app (localStorage/UI) --- */
@@ -195,7 +244,7 @@ export async function fetchEntriesByYear(timelineId, year) {
     .lt('event_date', `${y + 1}-01-01`)
     .order('event_date', { ascending: true })
   if (error) throw error
-  return (data || []).map(mapEntryToMoment)
+  return resolveMomentsMedia((data || []).map(mapEntryToMoment))
 }
 
 const LAZY_YEAR_THRESHOLD = 60
@@ -236,7 +285,7 @@ export async function fetchTimelineEntriesSmart(timelineId) {
   if (error) throw error
   const rows = data || []
   return {
-    moments: rows.map(mapEntryToMoment),
+    moments: await resolveMomentsMedia(rows.map(mapEntryToMoment)),
     yearsAvailable: yearsAvailable || deriveYears(rows),
     loadedYears: [...new Set(rows.map(r => String(r.event_date).slice(0, 4)))],
   }
@@ -282,6 +331,7 @@ export async function fetchTimelineBySlug(slug) {
   const timeline = mapTimelineRow(row, [], false, loaded.yearsAvailable)
   timeline.moments = loaded.moments
   timeline.loadedYears = loaded.loadedYears
+  await resolveCoverUrl(timeline)
   return { locked: false, timeline }
 }
 
@@ -303,6 +353,7 @@ export async function fetchUserTimelines(userId) {
       mappedTimeline.yearsAvailable = loaded.yearsAvailable
       mappedTimeline.loadedYears = loaded.loadedYears
       mappedTimeline.moments = loaded.moments
+      await resolveCoverUrl(mappedTimeline)
     } catch {
       mappedTimeline.yearsAvailable = []
       mappedTimeline.loadedYears = []

@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import Icon from './Icon.vue'
 import TimelineCard from './TimelineCard.vue'
 import { formatAge, formatDateLong, todayISO, daysUntilISO, nextAnnualDate, parseLocal } from '../lib/format.js'
@@ -87,6 +87,24 @@ const newMessagesCount = computed(() => {
   return ownTimelines.value.reduce((acc, t) =>
     acc + (t.moments || []).reduce((a2, m) =>
       a2 + (m.messages || []).filter(msg => String(msg.at || '') > lastVisit.value).length, 0), 0)
+})
+
+/* Avisos do navegador (opt-in): recados novos enquanto o app está aberto */
+const notifPermission = ref(typeof Notification !== 'undefined' ? Notification.permission : 'unsupported')
+const lastNotifiedCount = ref(0)
+async function enableNotifications() {
+  try { notifPermission.value = await Notification.requestPermission() }
+  catch { notifPermission.value = 'denied' }
+}
+watch(newMessagesCount, (count) => {
+  if (count > 0 && notifPermission.value === 'granted' && count !== lastNotifiedCount.value) {
+    lastNotifiedCount.value = count
+    try {
+      new Notification('CronosLive', {
+        body: count === 1 ? 'Você tem um recado novo no Livro de Visitas.' : `Você tem ${count} recados novos no Livro de Visitas.`,
+      })
+    } catch { /* sem suporte */ }
+  }
 })
 
 function primaryCta() {
@@ -230,6 +248,13 @@ function primaryCta() {
             <span v-if="newMessagesCount" class="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-700 ring-1 ring-emerald-600/20">
               <Icon name="message" class="h-3.5 w-3.5" /> {{ newMessagesCount }} {{ newMessagesCount === 1 ? 'recado novo' : 'recados novos' }}
             </span>
+            <button
+              v-if="notifPermission === 'default'"
+              class="inline-flex items-center gap-2 rounded-full bg-white px-4 py-2.5 text-sm font-semibold text-stone-600 ring-1 ring-stone-200 transition hover:bg-stone-50 active:scale-[.98]"
+              @click="enableNotifications"
+            >
+              <Icon name="message" class="h-4 w-4 text-emerald-600" /> Avisar recados novos
+            </button>
             <button class="inline-flex items-center gap-2 rounded-full bg-stone-900 px-4 py-2.5 text-sm font-semibold text-white shadow transition hover:bg-stone-800 active:scale-[.98]" @click="emit('quick-add')">
               <Icon name="plus" class="h-4 w-4" /> Registrar momento
             </button>
@@ -354,6 +379,17 @@ function primaryCta() {
         {{ cloudConfigured ? 'Entrar e criar minha timeline' : 'Criar minha timeline grátis' }}
       </button>
     </section>
+
+    <!-- Captura rápida flutuante (logado) -->
+    <button
+      v-if="session"
+      class="fixed bottom-5 right-5 z-40 flex h-14 w-14 items-center justify-center rounded-full bg-stone-900 text-white shadow-xl shadow-stone-900/25 transition hover:bg-stone-800 active:scale-95"
+      aria-label="Registrar momento"
+      title="Registrar momento"
+      @click="emit('quick-add')"
+    >
+      <Icon name="plus" class="h-6 w-6" />
+    </button>
 
     <footer class="mt-16 flex flex-col items-center gap-4 border-t border-stone-200 pt-8 text-center sm:flex-row sm:justify-between sm:text-left">
       <div>

@@ -12,12 +12,15 @@
 -- ============================================================================
 
 insert into storage.buckets (id, name, public)
-values ('cronos-media', 'cronos-media', true)
-on conflict (id) do update set public = true;
+values ('cronos-media', 'cronos-media', false)
+on conflict (id) do update set public = false;
 
 drop policy if exists "CronosLive leitura publica" on storage.objects;
-create policy "CronosLive leitura publica"
-  on storage.objects for select
+drop policy if exists "CronosLive leitura assinada" on storage.objects;
+-- Leitura apenas via URL assinada temporária (1h), gerada pelo app após
+-- abrir a timeline (com PIN validado, quando há). O banco guarda caminhos.
+create policy "CronosLive leitura assinada"
+  on storage.objects for select to anon, authenticated
   using (bucket_id = 'cronos-media');
 
 drop policy if exists "CronosLive upload do dono" on storage.objects;
