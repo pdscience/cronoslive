@@ -10,7 +10,7 @@ const props = defineProps({
   viewMode: { type: String, default: 'creator' },
   highlightId: { type: String, default: '' },
 })
-const emit = defineEmits(['back', 'change-mode', 'add-moment', 'copy-link', 'add-message'])
+const emit = defineEmits(['back', 'change-mode', 'add-moment', 'copy-link', 'add-message', 'share'])
 
 const ACCENT = {
   memories: {
@@ -148,6 +148,9 @@ const periodLabel = computed(() => {
 
     <!-- Ações -->
     <div class="animate-fade-up relative z-10 mx-2 -mt-7 flex flex-wrap items-center gap-2.5 rounded-3xl bg-white p-3 shadow-[0_10px_36px_rgba(28,25,23,0.10)] ring-1 ring-stone-200 sm:mx-6" style="animation-delay:80ms">
+      <button class="inline-flex items-center gap-2 rounded-full bg-stone-900 px-4 py-2.5 text-sm font-semibold text-white shadow transition hover:bg-stone-800 active:scale-[.98]" @click="emit('share')">
+        <Icon name="share" class="h-4 w-4" /> Compartilhar
+      </button>
       <button class="inline-flex items-center gap-2 rounded-full bg-stone-50 px-4 py-2.5 text-sm font-semibold text-stone-700 ring-1 ring-stone-200 transition hover:bg-stone-100 active:scale-[.98]" @click="emit('copy-link')">
         <Icon name="copy" class="h-4 w-4" /> Copiar Link
       </button>

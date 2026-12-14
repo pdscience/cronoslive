@@ -57,6 +57,22 @@ export function formatAge(birthISO, dateISO) {
   return days === 0 ? 'recém-nascido' : dia(days)
 }
 
+export function daysUntilISO(iso) {
+  if (!iso) return null
+  const diff = parseLocal(iso) - parseLocal(todayISO())
+  return Math.round(diff / 86400000)
+}
+
+/** Próxima ocorrência anual de uma data (aniversário), incluindo hoje. */
+export function nextAnnualDate(iso) {
+  if (!iso) return null
+  const base = parseLocal(iso)
+  const now = parseLocal(todayISO())
+  let candidate = new Date(now.getFullYear(), base.getMonth(), base.getDate(), 12)
+  if (candidate < now) candidate = new Date(now.getFullYear() + 1, base.getMonth(), base.getDate(), 12)
+  return toISODate(candidate)
+}
+
 export function formatDateLong(iso) {
   if (!iso) return ''
   return parseLocal(iso).toLocaleDateString('pt-BR', { day: '2-digit', month: 'long', year: 'numeric' })

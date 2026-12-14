@@ -8,6 +8,8 @@ import CreateTimelineModal from './components/CreateTimelineModal.vue'
 import AddMomentModal from './components/AddMomentModal.vue'
 import { seedTimelines, DEFAULT_COVERS, uid } from './data/demo.js'
 import AuthModal from './components/AuthModal.vue'
+import ShareModal from './components/ShareModal.vue'
+import { todayISO } from './lib/format.js'
 import { supabase, isCloudConfigured, getSession, fetchTimelineBySlug, fetchUserTimelines, uploadMediaToStorage, slugifyTitle, mapEntryToMoment, verifyPinBySlug } from './services/mediaAndDb.js'
 
 const STORAGE_KEY = 'cronoslive-timelines-v1'
@@ -37,6 +39,9 @@ const viewMode = ref('creator') // 'creator' | 'visitor'
 const unlockedIds = ref([])
 const showCreate = ref(false)
 const showAuth = ref(false)
+const showShare = ref(false)
+const showQuickSelect = ref(false)
+const quickTimelineId = ref('')
 const session = ref(null)
 const showAdd = ref(false)
 const highlightId = ref('')
@@ -48,6 +53,11 @@ const current = computed(() => timelines.value.find(t => t.id === currentId.valu
 const isLocked = computed(() =>
   Boolean(current.value && viewMode.value === 'visitor' && (current.value.pin || current.value.hasPin) && !unlockedIds.value.includes(current.value.id))
 )
+const linkUnavailable = computed(() => Boolean(
+  current.value && viewMode.value === 'visitor' &&
+  (current.value.linkActive === false ||
+    (current.value.linkExpiresAt && current.value.linkExpiresAt < todayISO()))
+))
 const pinHint = computed(() => (current.value?.id === 'demo-mariana' ? 'Dica da demonstração: PIN 1234' : ''))
 
 /* Persistência reativa em localStorage */
@@ -69,12 +79,20 @@ function setHash(hash) {
   try { history.replaceState(null, '', hash) } catch { /* noop */ }
 }
 
-function openTimeline(timeline, requestedMode = 'creator') {
+function openTimeline(timeline, requestedMode = 'creator', momentId = null) {
   currentId.value = timeline.id
   viewMode.value = requestedMode
   view.value = 'timeline'
   setHash(`#/timeline/${timeline.id}`)
   window.scrollTo({ top: 0, behavior: 'instant' })
+  if (momentId) {
+    highlightId.value = momentId
+    clearTimeout(highlightTimer)
+    highlightTimer = setTimeout(() => { highlightId.value = '' }, 3000)
+    nextTick(() => {
+      document.getElementById(`moment-${momentId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    })
+  }
 }
 function goDashboard() {
   view.value = 'dashboard'
@@ -226,6 +244,59 @@ async function addMessage({ momentId, author, text }) {
   showToast(cloudFailed ? 'Recado salvo apenas neste navegador (nuvem indisponível).' : 'Recado adicionado ao Livro de Visitas.')
 }
 
+async function updateLinkSettings(settings) {
+  const tl = current.value
+  if (!tl) return
+  const prev = { pin: tl.pin, hasPin: tl.hasPin, linkActive: tl.linkActive, linkExpiresAt: tl.linkExpiresAt }
+  tl.linkActive = settings.active
+  tl.linkExpiresAt = settings.expiresAt
+  if (settings.pin === null) { tl.pin = null; tl.hasPin = false }
+  else if (settings.pin !== '__keep__') { tl.pin = settings.pin; tl.hasPin = true }
+
+  if (tl.cloudId && isCloudConfigured) {
+    try {
+      const { error } = await supabase.from('timelines').update({
+        is_active: settings.active,
+        pin_code: settings.pin === null ? null : settings.pin === '__keep__' ? undefined : settings.pin,
+      }).eq('id', tl.cloudId)
+      if (error) throw error
+      const { error: expError } = await supabase.from('timelines')
+        .update({ link_expires_at: settings.expiresAt }).eq('id', tl.cloudId)
+      if (expError) showToast('Configurações salvas, mas a expiração precisa de supabase/link-management.sql no banco.')
+    } catch {
+      Object.assign(tl, prev)
+      showToast('Não foi possível salvar na nuvem — alterações desfeitas.')
+      return
+    }
+  }
+  showShare.value = false
+  showToast('Acesso atualizado.')
+}
+
+function exportBackup(tl) {
+  if (!tl) return
+  const blob = new Blob([JSON.stringify(tl, null, 2)], { type: 'application/json' })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = `${tl.slug || tl.id}-backup.json`
+  a.click()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+  showToast('Backup exportado (.json) — guarde-o em lugar seguro.')
+}
+
+function openQuickSelect() {
+  quickTimelineId.value = timelines.value[0]?.id || ''
+  showQuickSelect.value = true
+}
+function confirmQuickAdd() {
+  const tl = timelines.value.find(t => t.id === quickTimelineId.value)
+  showQuickSelect.value = false
+  if (!tl) return
+  openTimeline(tl, 'creator')
+  nextTick(() => { showAdd.value = true })
+}
+
 async function copyLink() {
   if (!current.value) return
   const url = `${location.origin}${location.pathname}#/timeline/${current.value.id}`
@@ -347,14 +418,28 @@ onMounted(async () => {
       <Dashboard
         v-if="view === 'dashboard'"
         :timelines="timelines"
-        @open="(t, mode) => openTimeline(t, mode)"
+        @open="(t, mode, highlightIdParam) => openTimeline(t, mode, highlightIdParam)"
+        @quick-add="openQuickSelect"
         @create="showCreate = true"
         @reset="resetDemo"
       />
 
       <template v-else-if="current">
+        <div v-if="linkUnavailable" class="mx-auto flex w-full max-w-md flex-col items-center px-5 py-16 text-center sm:py-24">
+          <button class="mb-10 inline-flex items-center gap-2 self-start text-sm font-semibold text-stone-500 transition hover:text-stone-900" @click="goDashboard">
+            <Icon name="arrowLeft" class="h-4 w-4" /> Voltar
+          </button>
+          <div class="w-full rounded-[2rem] bg-white p-8 shadow-[0_16px_50px_rgba(28,25,23,0.08)] ring-1 ring-stone-200 sm:p-10">
+            <span class="mx-auto flex h-16 w-16 items-center justify-center rounded-full bg-stone-900 text-white shadow-lg">
+              <Icon name="lock" class="h-7 w-7" />
+            </span>
+            <h2 class="mt-5 font-serif text-2xl font-medium leading-snug text-stone-900">{{ current.title }}</h2>
+            <p class="mt-2 text-sm leading-relaxed text-stone-500">Este link não está mais disponível{{ current.linkActive === false ? ' (foi desativado pelo criador)' : ' (validade encerrada)' }}.</p>
+            <p class="mt-4 text-xs leading-relaxed text-stone-400">Se você recebeu acesso recentemente, peça ao criador um novo link.</p>
+          </div>
+        </div>
         <PinGate
-          v-if="isLocked"
+          v-else-if="isLocked"
           :timeline="current"
           :hint="pinHint"
           :verify-pin="isCloudConfigured && (current.cloudId || current.slug) ? verifyCloudPin : null"
@@ -370,6 +455,7 @@ onMounted(async () => {
           @change-mode="changeMode"
           @add-moment="showAdd = true"
           @copy-link="copyLink"
+          @share="showShare = true"
           @add-message="addMessage"
         />
       </template>
@@ -380,6 +466,29 @@ onMounted(async () => {
       @close="showAuth = false"
       @sent="showAuth = false; showToast('Link mágico enviado! Verifique seu e-mail para entrar.')"
     />
+    <ShareModal
+      v-if="showShare && current"
+      :timeline="current"
+      :can-manage="viewMode === 'creator'"
+      @close="showShare = false"
+      @copy="copyLink"
+      @save-settings="updateLinkSettings"
+      @export="exportBackup(current)"
+    />
+    <div v-if="showQuickSelect" class="fixed inset-0 z-50 flex items-end justify-center bg-stone-950/45 backdrop-blur-sm animate-fade-in sm:items-center sm:p-6" @click.self="showQuickSelect = false">
+      <div class="animate-pop w-full max-w-md rounded-t-3xl bg-white p-6 shadow-2xl sm:rounded-3xl sm:p-8" role="dialog" aria-modal="true" aria-label="Registrar momento">
+        <h2 class="font-serif text-2xl font-medium text-stone-900">Registrar momento</h2>
+        <p class="mt-1 text-sm text-stone-500">Em qual timeline este momento entra?</p>
+        <label class="mb-1.5 mt-5 block text-xs font-bold uppercase tracking-wider text-stone-500" for="quick-timeline">Timeline</label>
+        <select id="quick-timeline" v-model="quickTimelineId" class="w-full rounded-2xl border border-stone-200 bg-stone-50 px-4 py-3 text-[15px] text-stone-900 outline-none transition focus:border-amber-600 focus:bg-white focus:ring-4 focus:ring-amber-600/10">
+          <option v-for="t in timelines" :key="t.id" :value="t.id">{{ t.title }}</option>
+        </select>
+        <div class="mt-6 flex gap-3">
+          <button class="flex-1 rounded-full bg-stone-100 px-5 py-3 text-sm font-semibold text-stone-600 transition hover:bg-stone-200 active:scale-[.98]" @click="showQuickSelect = false">Cancelar</button>
+          <button class="flex-1 rounded-full bg-stone-900 px-5 py-3 text-sm font-semibold text-white transition hover:bg-stone-800 active:scale-[.98]" @click="confirmQuickAdd">Continuar</button>
+        </div>
+      </div>
+    </div>
     <CreateTimelineModal v-if="showCreate" @close="showCreate = false" @save="createTimeline" />
     <AddMomentModal v-if="showAdd && current" :timeline="current" @close="showAdd = false" @save="addMoment" />
 

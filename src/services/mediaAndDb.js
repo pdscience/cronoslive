@@ -143,6 +143,8 @@ export function mapTimelineRow(row, entries = [], hasPin = undefined) {
     cover: row.cover_url || DEFAULT_COVERS[row.mode] || '',
     childName: row.child_name || '',
     childBirthDate: row.child_birth_date || null,
+    linkActive: row.is_active !== false,
+    linkExpiresAt: row.link_expires_at || null,
     createdAt: (row.created_at || '').slice(0, 10),
     moments: sorted.map(mapEntryToMoment),
   }
@@ -167,7 +169,7 @@ export async function fetchTimelineBySlug(slug) {
   if (!supabase) throw new Error('Supabase não configurado')
   const { data: row, error } = await supabase
     .from('timelines')
-    .select('id, slug, title, subtitle, mode, cover_url, child_name, child_birth_date')
+    .select('id, slug, title, subtitle, mode, cover_url, child_name, child_birth_date, is_active, link_expires_at')
     .eq('slug', slug)
     .eq('is_active', true)
     .single()
@@ -183,6 +185,7 @@ export async function fetchTimelineBySlug(slug) {
         title: row.title, subtitle: '', mode: row.mode,
         pin: null, hasPin: true, cover: row.cover_url || DEFAULT_COVERS[row.mode] || '',
         childName: row.child_name || '', childBirthDate: row.child_birth_date || null,
+        linkActive: row.is_active !== false, linkExpiresAt: row.link_expires_at || null,
         createdAt: (row.created_at || '').slice(0, 10), moments: [],
       },
     }
