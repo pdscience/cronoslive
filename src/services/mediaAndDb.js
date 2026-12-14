@@ -128,7 +128,7 @@ export function mapEntryToMoment(row) {
   }
 }
 
-export function mapTimelineRow(row, entries = [], hasPin = undefined) {
+export function mapTimelineRow(row, entries = [], hasPin = undefined, yearsAvailable = undefined) {
   const sorted = [...entries].sort((a, b) => String(a.event_date).localeCompare(String(b.event_date)))
   return {
     id: row.slug,
@@ -145,6 +145,7 @@ export function mapTimelineRow(row, entries = [], hasPin = undefined) {
     childBirthDate: row.child_birth_date || null,
     linkActive: row.is_active !== false,
     linkExpiresAt: row.link_expires_at || null,
+    yearsAvailable: yearsAvailable || null,
     createdAt: (row.created_at || '').slice(0, 10),
     moments: sorted.map(mapEntryToMoment),
   }
@@ -156,6 +157,45 @@ export async function verifyPinBySlug(slug, pin) {
   const { data, error } = await supabase.rpc('verify_timeline_pin', { p_slug: slug, p_pin: pin })
   if (error) return false
   return Boolean(data)
+}
+
+function deriveYears(rows) {
+  const counts = new Map()
+  for (const r of rows) {
+    const y = String(r.event_date || '').slice(0, 4)
+    if (y) counts.set(y, (counts.get(y) || 0) + 1)
+  }
+  return [...counts.entries()].map(([year, count]) => ({ year: Number(year), count })).sort((a, b) => a.year - b.year)
+}
+
+/**
+ * Anos com momentos (contagem por ano) via RPC get_timeline_years.
+ * Requer supabase/migrations/20261214000000_timeline_pagination.sql aplicado.
+ */
+export async function fetchTimelineYears(timelineId) {
+  if (!supabase) throw new Error('Supabase não configurado')
+  const { data, error } = await supabase.rpc('get_timeline_years', { p_timeline_id: timelineId })
+  if (error) throw error
+  return (data || []).map(r => ({ year: Number(r.timeline_year), count: Number(r.moments_count) }))
+}
+
+/**
+ * Momentos de um único ano (filtro por intervalo — usa idx_entries_timeline_date).
+ * Base para a timeline carregar ano a ano conforme o usuário expande os grupos.
+ */
+export async function fetchEntriesByYear(timelineId, year) {
+  if (!supabase) return []
+  const y = Number(year)
+  if (!Number.isInteger(y)) return []
+  const { data, error } = await supabase
+    .from('entries')
+    .select('*, guestbook_notes(*)')
+    .eq('timeline_id', timelineId)
+    .gte('event_date', `${y}-01-01`)
+    .lt('event_date', `${y + 1}-01-01`)
+    .order('event_date', { ascending: true })
+  if (error) throw error
+  return (data || []).map(mapEntryToMoment)
 }
 
 /**
@@ -198,7 +238,10 @@ export async function fetchTimelineBySlug(slug) {
     .order('event_date', { ascending: true })
   if (entriesError) throw new Error('Falha ao carregar os momentos')
 
-  return { locked: false, timeline: mapTimelineRow(row, entries || [], false) }
+  const timeline = mapTimelineRow(row, entries || [], false)
+  try { timeline.yearsAvailable = await fetchTimelineYears(row.id) }
+  catch { timeline.yearsAvailable = deriveYears(entries || []) }
+  return { locked: false, timeline }
 }
 
 /** Timelines do usuário logado (dono) com momentos e recados. */
@@ -218,7 +261,10 @@ export async function fetchUserTimelines(userId) {
       .select('*, guestbook_notes(*)')
       .eq('timeline_id', row.id)
       .order('event_date', { ascending: true })
-    mapped.push(mapTimelineRow(row, entries || []))
+    const mappedTimeline = mapTimelineRow(row, entries || [])
+    try { mappedTimeline.yearsAvailable = await fetchTimelineYears(row.id) }
+    catch { mappedTimeline.yearsAvailable = deriveYears(entries || []) }
+    mapped.push(mappedTimeline)
   }
   return mapped
 }
