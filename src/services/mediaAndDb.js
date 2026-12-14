@@ -1,0 +1,221 @@
+import { createClient } from '@supabase/supabase-js'
+import imageCompression from 'browser-image-compression'
+import exifr from 'exifr'
+import { DEFAULT_COVERS } from '../data/demo.js'
+
+const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL?.trim()
+const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY?.trim()
+const MEDIA_BUCKET = import.meta.env.VITE_MEDIA_BUCKET?.trim() || 'cronos-media'
+
+/** O app continua 100% funcional em modo demo/local quando o .env não existe. */
+export const isCloudConfigured = Boolean(SUPABASE_URL && SUPABASE_ANON_KEY)
+export const supabase = isCloudConfigured ? createClient(SUPABASE_URL, SUPABASE_ANON_KEY) : null
+
+export async function getSession() {
+  if (!supabase) return null
+  const { data } = await supabase.auth.getSession()
+  return data?.session || null
+}
+
+export function slugifyTitle(title) {
+  const base = (title || 'timeline')
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 44) || 'timeline'
+  const suffix = Math.random().toString(36).slice(2, 6)
+  return `${base}-${suffix}`
+}
+
+/**
+ * Lê a data original da foto (EXIF) e comprime para WebP leve (~250-350KB).
+ * Se a compressão falhar, devolve o arquivo original.
+ */
+export async function preparePhotoForUpload(file) {
+  let takenDate = null
+  try {
+    const exifData = await exifr.parse(file, ['DateTimeOriginal'])
+    if (exifData?.DateTimeOriginal) {
+      const d = new Date(exifData.DateTimeOriginal)
+      if (!Number.isNaN(d.getTime())) {
+        const pad = (n) => String(n).padStart(2, '0')
+        takenDate = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+      }
+    }
+  } catch {
+    // Sem EXIF (print, imagem editada) — segue sem sugestão de data
+  }
+
+  try {
+    const compressedFile = await imageCompression(file, {
+      maxSizeMB: 0.35,
+      maxWidthOrHeight: 1600,
+      useWebWorker: true,
+      fileType: 'image/webp',
+    })
+    return { compressedFile, takenDate }
+  } catch {
+    return { compressedFile: file, takenDate }
+  }
+}
+
+const EXT_BY_MIME = {
+  'image/jpeg': 'jpg',
+  'image/png': 'png',
+  'image/webp': 'webp',
+  'audio/webm': 'webm',
+  'audio/mp4': 'm4a',
+  'audio/ogg': 'oga',
+  'audio/mpeg': 'mp3',
+}
+
+/**
+ * Envia foto (WebP já comprimido) ou áudio direto para o Supabase Storage.
+ * O caminho começa com o user_id do dono — as policies de storage.objects
+ * (ver supabase/storage.sql) só permitem gravar na própria pasta.
+ * A URL pública resultante é salva em entries.media_urls / audio_url.
+ */
+export async function uploadMediaToStorage(file, timelineId) {
+  if (!supabase) throw new Error('Supabase não configurado (defina VITE_SUPABASE_URL/VITE_SUPABASE_ANON_KEY)')
+
+  const session = await getSession()
+  if (!session) throw new Error('Usuário não autenticado')
+
+  const ext = EXT_BY_MIME[file.type]
+  if (!ext) throw new Error(`Tipo de arquivo não suportado para upload: ${file.type || 'desconhecido'}`)
+
+  const safeTimelineId = String(timelineId || 'general').replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 80) || 'general'
+  const path = `${session.user.id}/${safeTimelineId}/${crypto.randomUUID()}.${ext}`
+
+  const { error } = await supabase.storage.from(MEDIA_BUCKET).upload(path, file, {
+    contentType: file.type,
+    cacheControl: '3600',
+    upsert: false,
+  })
+  if (error) throw new Error(`Falha no upload da mídia: ${error.message}`)
+
+  const { data } = supabase.storage.from(MEDIA_BUCKET).getPublicUrl(path)
+  return data.publicUrl
+}
+
+/* --- Mapeamento banco (Supabase) -> modelo local do app (localStorage/UI) --- */
+
+export function mapEntryToMoment(row) {
+  const urls = Array.isArray(row.media_urls) ? row.media_urls : []
+  const isBA = row.is_before_after && urls.length >= 2
+  return {
+    id: row.id,
+    date: row.event_date,
+    title: row.title,
+    place: row.location_or_stage || '',
+    description: row.description || '',
+    image: isBA ? urls[1] : urls[0] || '',
+    images: !isBA && urls.length > 1 ? urls : undefined,
+    beforeImage: isBA ? urls[0] : undefined,
+    afterImage: isBA ? urls[1] : undefined,
+    audio: row.audio_url ? { src: row.audio_url, duration: 0 } : null,
+    music: row.music_link
+      ? { title: row.music_title || 'Trilha do momento', artist: row.music_artist || '', url: row.music_link }
+      : null,
+    technicalNote: row.technical_note || '',
+    milestone: row.milestone_tag || null,
+    lockDate: row.unlock_date || null,
+    messages: (row.guestbook_notes || []).map((n) => ({
+      id: n.id, author: n.author_name, text: n.message, at: n.created_at,
+    })),
+  }
+}
+
+export function mapTimelineRow(row, entries = [], hasPin = undefined) {
+  const sorted = [...entries].sort((a, b) => String(a.event_date).localeCompare(String(b.event_date)))
+  return {
+    id: row.slug,
+    slug: row.slug,
+    cloudId: row.id,
+    cloud: true,
+    title: row.title,
+    subtitle: row.subtitle || '',
+    mode: row.mode,
+    pin: null,
+    hasPin: hasPin ?? Boolean(row.pin_code),
+    cover: row.cover_url || DEFAULT_COVERS[row.mode] || '',
+    childName: row.child_name || '',
+    childBirthDate: row.child_birth_date || null,
+    createdAt: (row.created_at || '').slice(0, 10),
+    moments: sorted.map(mapEntryToMoment),
+  }
+}
+
+/** Verifica o PIN na RPC segura (o pin_code nunca trafega para o visitante). */
+export async function verifyPinBySlug(slug, pin) {
+  if (!supabase) return false
+  const { data, error } = await supabase.rpc('verify_timeline_pin', { p_slug: slug, p_pin: pin })
+  if (error) return false
+  return Boolean(data)
+}
+
+/**
+ * Busca uma timeline pública pelo slug.
+ * - Sem PIN no banco: unlock direto (a RPC com '' retorna true).
+ * - Com PIN e sem tentativa: devolve `locked` (a UI mostra a tela de PIN).
+ * - Com tentativa inválida: devolve `locked + invalidPin`.
+ * Ordem cronológica ASCENDENTE (a timeline lê do passado para o futuro).
+ */
+export async function fetchTimelineBySlug(slug) {
+  if (!supabase) throw new Error('Supabase não configurado')
+  const { data: row, error } = await supabase
+    .from('timelines')
+    .select('id, slug, title, subtitle, mode, cover_url, child_name, child_birth_date')
+    .eq('slug', slug)
+    .eq('is_active', true)
+    .single()
+  if (error || !row) throw new Error('Timeline não encontrada')
+
+  const { data: openWithEmpty } = await supabase.rpc('verify_timeline_pin', { p_slug: slug, p_pin: '' })
+  const hasPin = !openWithEmpty
+  if (hasPin) {
+    return {
+      locked: true,
+      timeline: {
+        id: row.slug, slug: row.slug, cloudId: row.id, cloud: true,
+        title: row.title, subtitle: '', mode: row.mode,
+        pin: null, hasPin: true, cover: row.cover_url || DEFAULT_COVERS[row.mode] || '',
+        childName: row.child_name || '', childBirthDate: row.child_birth_date || null,
+        createdAt: (row.created_at || '').slice(0, 10), moments: [],
+      },
+    }
+  }
+
+  const { data: entries, error: entriesError } = await supabase
+    .from('entries')
+    .select('*, guestbook_notes(*)')
+    .eq('timeline_id', row.id)
+    .order('event_date', { ascending: true })
+  if (entriesError) throw new Error('Falha ao carregar os momentos')
+
+  return { locked: false, timeline: mapTimelineRow(row, entries || [], false) }
+}
+
+/** Timelines do usuário logado (dono) com momentos e recados. */
+export async function fetchUserTimelines(userId) {
+  if (!supabase) return []
+  const { data: rows, error } = await supabase
+    .from('timelines')
+    .select('*')
+    .eq('user_id', userId)
+    .order('created_at', { ascending: false })
+  if (error || !rows) return []
+
+  const mapped = []
+  for (const row of rows) {
+    const { data: entries } = await supabase
+      .from('entries')
+      .select('*, guestbook_notes(*)')
+      .eq('timeline_id', row.id)
+      .order('event_date', { ascending: true })
+    mapped.push(mapTimelineRow(row, entries || []))
+  }
+  return mapped
+}

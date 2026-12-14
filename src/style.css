@@ -1,0 +1,63 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Inter", ui-sans-system, system-ui, sans-serif;
+  --font-serif: "Fraunces", Georgia, "Times New Roman", serif;
+}
+
+html { scroll-behavior: smooth; }
+body { background: #fafaf9; }
+
+::selection { background: #fde68a; }
+
+@keyframes fadeUp {
+  from { opacity: 0; transform: translateY(18px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes popIn {
+  from { opacity: 0; transform: translateY(10px) scale(.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+@keyframes shakeX {
+  10%, 90% { transform: translateX(-1px); }
+  20%, 80% { transform: translateX(2px); }
+  30%, 50%, 70% { transform: translateX(-5px); }
+  40%, 60% { transform: translateX(5px); }
+}
+@keyframes floatHeart {
+  0% { opacity: 0; transform: translateY(0) scale(.6) rotate(0deg); }
+  15% { opacity: 1; }
+  100% { opacity: 0; transform: translateY(-130px) scale(1.15) rotate(14deg); }
+}
+@keyframes kenburns {
+  from { opacity: 0; transform: scale(1.08); }
+  12% { opacity: 1; }
+  to { opacity: 1; transform: scale(1); }
+}
+@keyframes eqBounce {
+  0%, 100% { transform: scaleY(.35); }
+  50% { transform: scaleY(1); }
+}
+@keyframes pulseSoft {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.18); }
+}
+@keyframes toastIn {
+  from { opacity: 0; transform: translateY(12px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.animate-fade-up { animation: fadeUp .6s cubic-bezier(.22,1,.36,1) both; }
+.animate-pop { animation: popIn .32s cubic-bezier(.22,1,.36,1) both; }
+.animate-fade-in { animation: fadeIn .25s ease both; }
+.animate-shake { animation: shakeX .45s ease both; }
+.animate-kenburns { animation: kenburns 4.8s ease both; }
+.animate-toast { animation: toastIn .3s ease both; }
+.heart-float { animation: floatHeart 1.7s ease-out both; }
+.heart-pulse { animation: pulseSoft .5s ease both; }
+.eq-bar { transform-origin: bottom; animation: eqBounce .7s ease-in-out infinite; }
+
+input[type="date"]::-webkit-calendar-picker-indicator { cursor: pointer; opacity: .55; }
+.no-scrollbar::-webkit-scrollbar { display: none; }
+.no-scrollbar { scrollbar-width: none; }
