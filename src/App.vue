@@ -10,7 +10,7 @@ import { seedTimelines, DEFAULT_COVERS, uid } from './data/demo.js'
 import AuthModal from './components/AuthModal.vue'
 import ShareModal from './components/ShareModal.vue'
 import { todayISO } from './lib/format.js'
-import { supabase, isCloudConfigured, getSession, fetchTimelineBySlug, fetchUserTimelines, uploadMediaToStorage, slugifyTitle, mapEntryToMoment, verifyPinBySlug } from './services/mediaAndDb.js'
+import { supabase, isCloudConfigured, getSession, fetchTimelineBySlug, fetchUserTimelines, uploadMediaToStorage, slugifyTitle, mapEntryToMoment, verifyPinBySlug, fetchTimelineEntriesSmart, fetchEntriesByYear } from './services/mediaAndDb.js'
 
 const STORAGE_KEY = 'cronoslive-timelines-v1'
 
@@ -108,11 +108,23 @@ function changeMode(mode) {
   viewMode.value = mode
   window.scrollTo({ top: 0, behavior: 'smooth' })
 }
-function unlockCurrent() {
-  if (current.value && !unlockedIds.value.includes(current.value.id)) {
-    unlockedIds.value = [...unlockedIds.value, current.value.id]
+async function unlockCurrent() {
+  const tl = current.value
+  if (tl && !unlockedIds.value.includes(tl.id)) {
+    unlockedIds.value = [...unlockedIds.value, tl.id]
   }
   showToast('Timeline desbloqueada. Bem-vindo(a) à história.')
+  // Link público destravado por PIN: os momentos ainda não foram carregados.
+  if (tl?.cloudId && !(tl.moments?.length) && isCloudConfigured) {
+    try {
+      const loaded = await fetchTimelineEntriesSmart(tl.cloudId)
+      tl.moments = loaded.moments
+      tl.yearsAvailable = loaded.yearsAvailable
+      tl.loadedYears = loaded.loadedYears
+    } catch {
+      showToast('Destravado, mas não foi possível carregar os momentos.')
+    }
+  }
 }
 
 async function createTimeline(data) {
@@ -368,6 +380,20 @@ async function logout() {
   try { await supabase?.auth.signOut() } catch { /* sessão já encerrada */ }
 }
 
+async function loadYear(year) {
+  const tl = current.value
+  if (!tl?.cloudId || !isCloudConfigured) return
+  try {
+    const fresh = await fetchEntriesByYear(tl.cloudId, year)
+    const byId = new Map((tl.moments || []).map(m => [m.id, m]))
+    fresh.forEach(m => byId.set(m.id, { ...(byId.get(m.id) || {}), ...m }))
+    tl.moments = [...byId.values()].sort((a, b) => String(a.date).localeCompare(String(b.date)))
+    tl.loadedYears = [...new Set([...(tl.loadedYears || []).map(String), String(year)])]
+  } catch {
+    showToast('Não foi possível carregar este ano da nuvem.')
+  }
+}
+
 function verifyCloudPin(pin) {
   const t = current.value
   if (!t) return Promise.resolve(false)
@@ -482,6 +508,7 @@ onMounted(async () => {
           @add-moment="showAdd = true"
           @copy-link="copyLink"
           @share="showShare = true"
+          @load-year="loadYear"
           @add-message="addMessage"
         />
       </template>

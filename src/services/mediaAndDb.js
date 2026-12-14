@@ -198,6 +198,50 @@ export async function fetchEntriesByYear(timelineId, year) {
   return (data || []).map(mapEntryToMoment)
 }
 
+const LAZY_YEAR_THRESHOLD = 60
+
+function pickInitialYears(yearsAvailable) {
+  const years = yearsAvailable.map(y => String(y.year))
+  const current = String(new Date().getFullYear())
+  const latest = years[years.length - 1]
+  return [...new Set([current, latest].filter(y => years.includes(y)))]
+}
+
+/**
+ * Carrega os momentos de forma inteligente:
+ * - até 60 momentos: tudo de uma vez (comportamento atual);
+ * - acima disso: apenas o ano atual + o mais recente; os demais anos são
+ *   buscados sob demanda via fetchEntriesByYear quando expandidos na UI.
+ */
+export async function fetchTimelineEntriesSmart(timelineId) {
+  let yearsAvailable = null
+  try { yearsAvailable = await fetchTimelineYears(timelineId) } catch { yearsAvailable = null }
+  const total = yearsAvailable ? yearsAvailable.reduce((a, y) => a + y.count, 0) : 0
+
+  if (yearsAvailable && total > LAZY_YEAR_THRESHOLD) {
+    const loadedYears = pickInitialYears(yearsAvailable)
+    let moments = []
+    for (const y of loadedYears) {
+      moments = [...moments, ...(await fetchEntriesByYear(timelineId, y))]
+    }
+    moments.sort((a, b) => String(a.date).localeCompare(String(b.date)))
+    return { moments, yearsAvailable, loadedYears }
+  }
+
+  const { data, error } = await supabase
+    .from('entries')
+    .select('*, guestbook_notes(*)')
+    .eq('timeline_id', timelineId)
+    .order('event_date', { ascending: true })
+  if (error) throw error
+  const rows = data || []
+  return {
+    moments: rows.map(mapEntryToMoment),
+    yearsAvailable: yearsAvailable || deriveYears(rows),
+    loadedYears: [...new Set(rows.map(r => String(r.event_date).slice(0, 4)))],
+  }
+}
+
 /**
  * Busca uma timeline pública pelo slug.
  * - Sem PIN no banco: unlock direto (a RPC com '' retorna true).
@@ -231,16 +275,13 @@ export async function fetchTimelineBySlug(slug) {
     }
   }
 
-  const { data: entries, error: entriesError } = await supabase
-    .from('entries')
-    .select('*, guestbook_notes(*)')
-    .eq('timeline_id', row.id)
-    .order('event_date', { ascending: true })
-  if (entriesError) throw new Error('Falha ao carregar os momentos')
+  let loaded
+  try { loaded = await fetchTimelineEntriesSmart(row.id) }
+  catch { throw new Error('Falha ao carregar os momentos') }
 
-  const timeline = mapTimelineRow(row, entries || [], false)
-  try { timeline.yearsAvailable = await fetchTimelineYears(row.id) }
-  catch { timeline.yearsAvailable = deriveYears(entries || []) }
+  const timeline = mapTimelineRow(row, [], false, loaded.yearsAvailable)
+  timeline.moments = loaded.moments
+  timeline.loadedYears = loaded.loadedYears
   return { locked: false, timeline }
 }
 
@@ -256,14 +297,16 @@ export async function fetchUserTimelines(userId) {
 
   const mapped = []
   for (const row of rows) {
-    const { data: entries } = await supabase
-      .from('entries')
-      .select('*, guestbook_notes(*)')
-      .eq('timeline_id', row.id)
-      .order('event_date', { ascending: true })
-    const mappedTimeline = mapTimelineRow(row, entries || [])
-    try { mappedTimeline.yearsAvailable = await fetchTimelineYears(row.id) }
-    catch { mappedTimeline.yearsAvailable = deriveYears(entries || []) }
+    const mappedTimeline = mapTimelineRow(row, [])
+    try {
+      const loaded = await fetchTimelineEntriesSmart(row.id)
+      mappedTimeline.yearsAvailable = loaded.yearsAvailable
+      mappedTimeline.loadedYears = loaded.loadedYears
+      mappedTimeline.moments = loaded.moments
+    } catch {
+      mappedTimeline.yearsAvailable = []
+      mappedTimeline.loadedYears = []
+    }
     mapped.push(mappedTimeline)
   }
   return mapped

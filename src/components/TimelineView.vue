@@ -10,7 +10,7 @@ const props = defineProps({
   viewMode: { type: String, default: 'creator' },
   highlightId: { type: String, default: '' },
 })
-const emit = defineEmits(['back', 'change-mode', 'add-moment', 'copy-link', 'add-message', 'share'])
+const emit = defineEmits(['back', 'change-mode', 'add-moment', 'copy-link', 'add-message', 'share', 'load-year'])
 
 const ACCENT = {
   memories: {
@@ -71,6 +71,9 @@ const filteredMoments = computed(() => {
   })
 })
 const displayMoments = filteredMoments
+const totalMoments = computed(() =>
+  props.timeline.yearsAvailable?.reduce((a, y) => a + y.count, 0) || moments.value.length
+)
 
 /* --- Grupos por ano (recolhíveis) + rail de anos --- */
 function yearOf(iso) { return String(iso || '').slice(0, 4) }
@@ -82,17 +85,26 @@ function initialCollapsedYears(list) {
   return years.filter(y => y !== current && y !== latest)
 }
 const collapsedYears = ref(new Set(initialCollapsedYears(props.timeline.moments || [])))
+const availableYears = computed(() => (props.timeline.yearsAvailable || []).map(y => String(y.year)))
+const loadedYearsSet = computed(() => new Set((props.timeline.loadedYears || []).map(String)))
+function yearIsUnloaded(year) {
+  return Boolean(props.timeline.cloudId) && availableYears.value.includes(year) && !loadedYearsSet.value.has(year)
+}
+function groupCount(g) {
+  if (g.list.length) return g.list.length
+  return props.timeline.yearsAvailable?.find(y => String(y.year) === g.year)?.count || 0
+}
 const yearGroups = computed(() => {
-  const groups = new Map()
-  for (const m of displayMoments.value) {
-    const y = yearOf(m.date)
-    if (!groups.has(y)) groups.set(y, [])
-    groups.get(y).push(m)
-  }
-  return [...groups.entries()].map(([year, list]) => ({ year, list }))
+  const years = new Set(displayMoments.value.map(m => yearOf(m.date)))
+  if (!hasFilters.value) availableYears.value.forEach(y => years.add(y))
+  return [...years].sort().map(year => ({
+    year,
+    list: displayMoments.value.filter(m => yearOf(m.date) === year),
+  }))
 })
-function isCollapsed(year) { return collapsedYears.value.has(year) }
+function isCollapsed(year) { return collapsedYears.value.has(year) || yearIsUnloaded(year) }
 function toggleYear(year) {
+  if (yearIsUnloaded(year)) { emit('load-year', year); return }
   const next = new Set(collapsedYears.value)
   if (next.has(year)) next.delete(year); else next.add(year)
   collapsedYears.value = next
@@ -103,6 +115,12 @@ function expandYear(year) {
   next.delete(year)
   collapsedYears.value = next
 }
+watch(() => props.timeline.loadedYears, (loaded) => {
+  if (!loaded?.length) return
+  const next = new Set(collapsedYears.value)
+  loaded.forEach(y => next.delete(String(y)))
+  collapsedYears.value = next
+}, { deep: true })
 const activeYear = ref('')
 
 let yearObserver = null
@@ -272,7 +290,7 @@ function firstImage(m) {
           <h1 class="mt-4 max-w-2xl font-serif text-4xl font-medium leading-[1.08] text-white sm:text-5xl">{{ timeline.title }}</h1>
           <p v-if="timeline.subtitle" class="mt-3 max-w-xl text-[15px] leading-relaxed text-white/85">{{ timeline.subtitle }}</p>
           <p class="mt-4 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-medium text-white/70">
-            <span class="inline-flex items-center gap-1.5"><Icon name="image" class="h-3.5 w-3.5" /> {{ moments.length }} {{ moments.length === 1 ? 'momento' : 'momentos' }}</span>
+            <span class="inline-flex items-center gap-1.5"><Icon name="image" class="h-3.5 w-3.5" /> {{ totalMoments }} {{ totalMoments === 1 ? 'momento' : 'momentos' }}</span>
             <span v-if="periodLabel" class="inline-flex items-center gap-1.5"><Icon name="calendar" class="h-3.5 w-3.5" /> {{ periodLabel }}</span>
             <span v-if="isChildhood && timeline.childBirthDate" class="inline-flex items-center gap-1.5">
               <Icon name="baby" class="h-3.5 w-3.5" />
@@ -334,7 +352,7 @@ function firstImage(m) {
             <Icon name="calendar" class="h-3.5 w-3.5" /> Calendário
           </button>
         </div>
-        <p class="text-xs font-medium text-stone-400">{{ filteredMoments.length }} de {{ moments.length }} {{ moments.length === 1 ? 'momento' : 'momentos' }}</p>
+        <p class="text-xs font-medium text-stone-400">{{ filteredMoments.length }} de {{ totalMoments }} {{ totalMoments === 1 ? 'momento' : 'momentos' }}</p>
       </div>
 
       <div class="mt-3 flex flex-col gap-2 rounded-3xl bg-white p-3 ring-1 ring-stone-200 shadow-sm md:flex-row md:items-center">
@@ -377,7 +395,7 @@ function firstImage(m) {
             :class="activeYear === g.year ? 'bg-stone-900 text-white ring-stone-900 shadow' : 'bg-white text-stone-600 ring-stone-200 hover:bg-stone-50'"
             @click="jumpToYear(g.year)"
           >
-            {{ g.year }} <span class="text-[10px] font-semibold opacity-70">{{ g.list.length }}</span>
+            {{ g.year }} <span class="text-[10px] font-semibold opacity-70">{{ groupCount(g) }}</span>
           </button>
         </div>
       </div>
@@ -398,7 +416,7 @@ function firstImage(m) {
           @click="toggleYear(group.year)"
         >
           <span class="font-serif text-4xl font-medium text-stone-900">{{ group.year }}</span>
-          <span class="rounded-full bg-white px-2.5 py-1 text-[11px] font-bold text-stone-500 ring-1 ring-stone-200">{{ group.list.length }} {{ group.list.length === 1 ? 'momento' : 'momentos' }}</span>
+          <span class="rounded-full bg-white px-2.5 py-1 text-[11px] font-bold text-stone-500 ring-1 ring-stone-200">{{ groupCount(group) }} {{ groupCount(group) === 1 ? 'momento' : 'momentos' }}</span>
           <span class="block h-px flex-1 bg-stone-200" aria-hidden="true" />
           <Icon name="chevR" class="h-5 w-5 text-stone-400 transition-transform duration-300" :class="isCollapsed(group.year) ? '' : 'rotate-90'" />
         </button>
@@ -415,7 +433,8 @@ function firstImage(m) {
               loading="lazy"
             />
           </div>
-          <p class="text-sm text-stone-500">{{ sideLabel(group.list[0].date) }} — {{ sideLabel(group.list[group.list.length - 1].date) }}<span class="block text-xs text-stone-400">Toque no ano para abrir</span></p>
+          <p v-if="yearIsUnloaded(group.year)" class="text-sm text-stone-500">Ano ainda não carregado<span class="block text-xs text-stone-400">Toque para carregar e abrir</span></p>
+          <p v-else-if="group.list.length" class="text-sm text-stone-500">{{ sideLabel(group.list[0].date) }} — {{ sideLabel(group.list[group.list.length - 1].date) }}<span class="block text-xs text-stone-400">Toque no ano para abrir</span></p>
         </div>
 
         <!-- Cards do ano expandido -->
